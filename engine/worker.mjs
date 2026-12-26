@@ -11,7 +11,7 @@ async function start() {
   const site = py.runPython('import site; site.getsitepackages()[0]');
   for (const w of WHEELS) { py.unpackArchive((await get(w)).buffer, 'wheel', {extractDir: site}); step(); }
   py.FS.mkdirTree('/app/models');
-  for (const [from, to] of [['photofix.py', 'photofix.py'], ['phone.py', 'phone.py'], ['match.py', 'match.py'], ['edit.py', 'edit.py'], [MATCH, 'match.onnx.gz'], ['middle.bin', 'middle.bin'], ['srgb.icc', 'srgb.icc'], ['yunet.onnx', 'models/face_detection_yunet_2023mar.onnx']]) py.FS.writeFile('/app/' + to, await get(from));
+  for (const [from, to] of [['photofix.py', 'photofix.py'], ['phone.py', 'phone.py'], ['match.py', 'match.py'], ['edit.py', 'edit.py'], ['people.py', 'people.py'], [MATCH, 'match.onnx.gz'], ['middle.bin', 'middle.bin'], ['srgb.icc', 'srgb.icc'], ['yunet.onnx', 'models/face_detection_yunet_2023mar.onnx']]) py.FS.writeFile('/app/' + to, await get(from));
   step();
   self.ask = a => { const b = a.getBuffer('u8clamped'); try { const [h, w] = b.shape, p = mesh(b.data, w, h); return p ? py.toPy(p) : /* becomes None; null would not */ undefined; } finally { b.release(); } };
   phone = py.runPython(`
@@ -40,7 +40,9 @@ phone.correct(pf, engine, '/in/photos', '/out', json.loads(opts), lambda s, i, n
 }
 // the editor: one photo open at a time
 let desk; const plain = p => { const v = p.toJs(); p.destroy(); return v; };
-async function onDesk({cmd, id, blob, p}) {
+async function onDesk({cmd, id, blob, p, asked}) {
+  if (cmd === 'people') { py.globals.set('asked', JSON.stringify(asked)); return say('desk', {id, people: JSON.parse(py.runPython('phone.people(pf, asked)'))}); }
+  if (cmd === 'scan') { py.FS.writeFile('/scan.jpg', new Uint8Array(await blob.arrayBuffer())); try { return say('desk', {id, faces: JSON.parse(py.runPython("phone.scan(pf, engine, '/scan.jpg')"))}); } finally { py.FS.unlink('/scan.jpg'); } }
   if (cmd === 'open') {
     desk?.destroy(); desk = py.runPython('edit.Desk(pf, engine)'); py.FS.writeFile('/edit.jpg', new Uint8Array(await blob.arrayBuffer())); let info; try { info = JSON.parse(desk.open('/edit.jpg')); } finally { py.FS.unlink('/edit.jpg'); }
     say('desk', {id, info});

@@ -54,7 +54,7 @@ PHOTOS_AT_ONCE = 0         # 0 = choose by the computer's processor and memory
 # requires-python = "==3.12.*"
 # dependencies = ["mediapipe==0.10.21", "opencv-contrib-python==4.10.0.84", "numpy==1.26.4", "pillow==11.3.0", "pillow-heif==1.1.1", "imageio-ffmpeg==0.6.0", "jax==0.4.38", "jaxlib==0.4.38", "sentencepiece==0.2.2", "certifi"]
 # ///
-"""PhotoFix, test version 12.
+"""PhotoFix, test version 13.
 
 Takes a folder of photos and fills one new folder with corrected photos: one of each,
 the best where there are doubles, with closed eyes opened using the same person's own
@@ -74,6 +74,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageCms, ImageOps
 import pillow_heif
+from people import crowd_of, folder_name, samples, sort_people
 
 pillow_heif.register_heif_opener()
 Image.MAX_IMAGE_PIXELS = 400_000_000
@@ -1296,6 +1297,7 @@ class RunResult:
     people: list = field(default_factory=list)
     album: list = field(default_factory=list)       # names of the best photos
     spare: dict = field(default_factory=dict)       # doubles that were left out
+    crowd: list = field(default_factory=list)       # every face in every photo
     saved = property(lambda s: len(s.photos))
     opened = property(lambda s: [p for p in s.photos if p.eyes and p.version == "auto"])
 
@@ -1311,6 +1313,63 @@ class RunResult:
         try: put_in_folder(p, self.out, self.style, self.title, store); store.choose(p.name, "auto", keep=1)
         finally: store.db.close()
         self.photos.append(p); return p
+
+    # ---- people: names, answers and a folder for each person
+    book_file = property(lambda s: s.out / "PhotoFix data" / "people.json")
+    def book(self) -> dict:
+        try: b = json.loads(self.book_file.read_text("utf-8")); [p.update(faces=[np.frombuffer(base64.b64decode(v), np.float32) for v in p["faces"]]) for p in b["named"]]; return b
+        except (OSError, ValueError, KeyError): return dict(named=[], files=[])
+    def keep_book(self, b): self.book_file.write_text(json.dumps(dict(b, named=[dict(p, faces=[base64.b64encode(np.float32(v).tobytes()).decode() for v in p["faces"]]) for p in b["named"]])), "utf-8")
+    def add_person(self, name, faces):
+        """A name with one or more pictures of the face. A name that exists already learns the new picture too."""
+        name = " ".join(name.split()); b = self.book(); old = next((p for p in b["named"] if p["name"].lower() == name.lower()), None)
+        if old: old["faces"] = (old["faces"] + list(faces))[-24:]
+        else: b["named"].append(dict(name=name, faces=list(faces), yes=[], no=[]))
+        self.keep_book(b)
+    def name_person(self, person, name):
+        """Gives a found person a name, or changes the name. An empty name makes them nameless again."""
+        name = " ".join(name.split()); b = self.book()
+        if person["named"] is None: return self.add_person(name, samples(person, self.living())) if name else None
+        p = b["named"].pop(person["named"]); self.keep_book(b)
+        if name:
+            self.add_person(name, p["faces"]); b = self.book(); q = next(x for x in b["named"] if x["name"].lower() == name.lower()); q["yes"] = sorted({*q["yes"], *p["yes"]}); q["no"] = sorted({*q["no"], *p["no"]} - {*q["yes"]}); self.keep_book(b)
+    def answer(self, person, photo, yes: bool):
+        b = self.book(); p = b["named"][person["named"]]; [p[k].remove(photo) for k in ("yes", "no") if photo in p[k]]; p["yes" if yes else "no"].append(photo); self.keep_book(b)
+    def living(self): have = {p.name for p in self.photos}; return [c for c in self.crowd if c["photo"] in have]
+    def sorted_people(self) -> list: return sort_people(self.living(), self.book()["named"], SAME_PERSON_AT, LOOKALIKE_GAP)
+    def face_picture(self, i) -> Path:
+        """A small picture of one face, for the window."""
+        c = self.living()[i]; kind = f"who{int(c['box'][0])}-{int(c['box'][1])}"; work = self.out / "PhotoFix data"; path = work / "small" / f"{hashlib.sha1(c['photo'].encode()).hexdigest()[:16]}-{kind}.jpg"
+        return path if path.exists() else thumb(work, c["photo"], kind, face_crop(turn(load(c["path"]), c["turn"]).pixels, c["box"]), 300)
+    def person_folders(self, people, kinds=("corrected", "original"), tell=lambda i, n: None) -> int:
+        """People/<name>/Corrected and People/<name>/Original. Folders from an earlier time are renewed; files that are not ours stay."""
+        b = self.book(); by = {p.name: p for p in self.photos}; root = self.out / "People"; folders, used, jobs, n = [], [], [], 0
+        for p in people:
+            if p["name"] is None: n += 1
+            f = folder_name(p["name"] or f"Person {n}", used); used.append(f); folders.append(f)
+        for rel in b["files"]:
+            q = self.out / rel
+            if q.is_file(): q.unlink()
+            for d in (q.parent, q.parent.parent, root):
+                try: d.rmdir()
+                except OSError: break
+        for f, p in zip(folders, people):
+            for kind in kinds:
+                names = set()
+                for photo in sorted({q for q, *_ in p["sure"]}, key=lambda q: by[q].number):
+                    x = by[photo]; src = x.file if kind == "corrected" else x.sources["original"][0]; name = src.name; k = 2
+                    while name.lower() in names: name = f"{src.stem} ({k}){src.suffix}"; k += 1
+                    names.add(name.lower()); jobs.append((src, root / f / kind.capitalize() / name, kind))
+        need = sum(src.stat().st_size for src, _, kind in jobs if kind == "original"); free = shutil.disk_usage(self.out).free
+        if need > free - 5e8 and not clone_works(self.out): raise UserMessage(f"Not enough space for the original photos: {need / 1e9:.1f} GB is needed and {free / 1e9:.1f} GB is free. Choose only corrected photos, or fewer people")
+        made = []
+        try:
+            for i, (src, dst, kind) in enumerate(jobs):
+                tell(i, len(jobs))
+                if dst.exists(): dst = dst.with_name(f"{dst.stem} (new){dst.suffix}")
+                dst.parent.mkdir(parents=True, exist_ok=True); made.append(dst.relative_to(self.out).as_posix()); place(src, dst) if kind == "corrected" else copy(src, dst)
+        finally: b["files"] = made; self.keep_book(b)
+        return len(made)
 
     def slideshow(self, photos, music=None, tell=lambda i, n: None) -> Path:
         """A video of the photos with slow movement, soft changes and your own music."""
@@ -1463,6 +1522,26 @@ def make_slideshow(items, music, target: Path, tell=lambda i, n: None, seconds=4
 
 def load_width(path) -> int:
     with Image.open(path) as im: w, h = im.size; return h if im.getexif().get(274, 1) >= 5 else w
+
+def face_crop(pixels, box, room=.35):
+    x, y, w, h = box; return pixels[max(int(y - h * room), 0):int(y + h * (1 + room)), max(int(x - w * room), 0):int(x + w * (1 + room))]
+
+def faces_in(path, engine) -> list:
+    """The faces on a picture someone gives us: what each looks like to the app, and a small picture to choose from. Largest first."""
+    p = load(path); turn(p, engine.upright(p)); faces = sorted(engine.find_faces(p), key=lambda f: -f.box[2])
+    return [(np.float32(f.identity), Image.fromarray(np.ascontiguousarray(shrink(face_crop(p.pixels, f.box), 360)[0]))) for f in faces]
+
+def clone(src, dst) -> bool:
+    """On a Mac: a real, separate copy that needs no extra space until one of them changes."""
+    if sys.platform != "darwin": return False
+    try: import ctypes; return ctypes.CDLL(None, use_errno=True).clonefile(os.fsencode(src), os.fsencode(dst), 0) == 0
+    except (OSError, AttributeError): return False
+def copy(src, dst): clone(src, dst) or shutil.copy2(src, dst)
+def clone_works(folder) -> bool:
+    a, b = Path(folder) / ".photofix-a", Path(folder) / ".photofix-b"
+    try: a.write_bytes(b"x"); return clone(a, b)
+    except OSError: return False
+    finally: a.unlink(missing_ok=True); b.unlink(missing_ok=True)
 
 def find_people(shots, info, corrected, work) -> list:
     """Groups the faces into people, most photographed first. Everything stays on this computer."""
@@ -1689,7 +1768,7 @@ def _run(source, out, work, store, files, engine, tell, o, on_saved) -> RunResul
         on_saved(p, *pictures(work, p))
     each = float(np.mean([store.get(info[id(s)][0])[4] for s in shots])) if shots else 0.
     have = {p.name for p in photos}; spare = {info[id(s)][0]: describe(s, [], [], 0) for s in every if info[id(s)][0] not in have}
-    result = RunResult(photos, skipped, each, out / "Report.html", len(shots), out, source.name, o.names, find_people(shots, info, corrected, work), spare=spare); result.album = best_album(photos, result.people)
+    result = RunResult(photos, skipped, each, out / "Report.html", len(shots), out, source.name, o.names, find_people(shots, info, corrected, work), spare=spare, crowd=[dict(c, path=s.path, turn=info[id(s)][1].turn) for s in shots for c in crowd_of(info[id(s)][0], s.faces, BLURRED_BELOW / 2)]); result.album = best_album(photos, result.people)
     write_report(result, source.name, out); return result
 
 
@@ -1824,7 +1903,7 @@ class Window:
         if want == self.VIEWS[3] and self.result: return [(p, *pictures(self.target / "PhotoFix data", p)) for p in self.result.spare.values()]
         if want == self.VIEWS[4] and self.result: return [e for e in self.photos if e[0].name in set(self.result.album)]
         return self.photos
-    def look_at(self, person): self.person = person; self.filter.set("One person" if person else self.filter.get()); self.at = 0; self.newest = False; self.show()
+    def look_at(self, person): self.person = person; self.filter.set((person["who"]["name"] or "One person") if person else self.filter.get() if self.filter.get() in self.VIEWS else self.VIEWS[0]); self.at = 0; self.newest = False; self.show()
 
     def use(self):
         """Accept or undo: the photo in the new folder changes at once."""
@@ -1837,15 +1916,86 @@ class Window:
     def finish_report(self):
         if self.result and self.dirty: write_report(self.result, self.result.title, self.target); self.dirty = False
 
+    # ---- people: a face and a name, then a folder for everyone
     def people_window(self):
-        tk, ttk = self.tk, self.ttk; top = tk.Toplevel(self.root, bg=self.root["bg"]); top.title("People"); top.transient(self.root); self.faces = []
-        ttk.Label(top, text="Click a person to see all their photos.", padding=(16, 14, 16, 6)).pack(anchor="w")
-        area = tk.Canvas(top, width=700, height=430, bg=self.root["bg"], highlightthickness=0); bar_ = ttk.Scrollbar(top, command=area.yview); area.configure(yscrollcommand=bar_.set); bar_.pack(side="right", fill="y"); area.pack(side="left", padx=(12, 0), pady=(0, 12))
-        box = ttk.Frame(area); area.create_window(0, 0, window=box, anchor="nw")
-        for n, d in enumerate(self.result.people):
-            with Image.open(d["picture"]) as im: pic = self.ImageTk.PhotoImage(ImageOps.fit(im.convert("RGB"), (120, 120)), master=self.root)
-            self.faces.append(pic); ttk.Button(box, image=pic, text=f"{len(d['photos'])} photos", compound="top", command=lambda d=d: (top.destroy(), self.look_at(d))).grid(row=n // 5, column=n % 5, padx=4, pady=4)
-        box.update_idletasks(); area.configure(scrollregion=area.bbox("all")); area.bind_all("<MouseWheel>", lambda e: area.winfo_exists() and area.yview_scroll(-1 if e.delta > 0 else 1, "units")); return top
+        tk, ttk = self.tk, self.ttk; top = self.crew = tk.Toplevel(self.root, bg=self.root["bg"]); top.title("Sort by person"); top.transient(self.root); head = ttk.Frame(top, padding=(18, 16, 18, 8)); head.pack(fill="x")
+        ttk.Label(head, text="Sort by person", style="Head.TLabel").pack(anchor="w"); self.crew_text = tk.StringVar(value="Looking at the faces"); ttk.Label(head, textvariable=self.crew_text, style="Soft.TLabel", wraplength=720, justify="left").pack(anchor="w", pady=(2, 10))
+        self.add_button = ttk.Button(head, text="Add a face and a name", command=self.add_face); self.add_button.pack(anchor="w")
+        foot = ttk.Frame(top, padding=(18, 8, 18, 16)); foot.pack(side="bottom", fill="x"); self.kinds = {k: tk.BooleanVar(value=True) for k in ("corrected", "original")}
+        for k in self.kinds: ttk.Checkbutton(foot, text=f"{k.capitalize()} photos", variable=self.kinds[k]).pack(side="left", padx=(0, 14))
+        self.named_only = tk.BooleanVar(value=False); ttk.Checkbutton(foot, text="Only people with a name", variable=self.named_only).pack(side="left"); self.folder_button = ttk.Button(foot, text="Make the folders", command=self.make_folders); self.folder_button.pack(side="right")
+        mid = ttk.Frame(top, padding=(18, 0, 6, 0)); mid.pack(fill="both", expand=True); high = int(np.clip(self.root.winfo_screenheight() - 420, 260, 470))
+        area = self.area = tk.Canvas(mid, width=740, height=high, bg=self.root["bg"], highlightthickness=0); bar_ = ttk.Scrollbar(mid, command=area.yview); area.configure(yscrollcommand=bar_.set); bar_.pack(side="right", fill="y"); area.pack(side="left", fill="both", expand=True)
+        self.cards = ttk.Frame(area); area.create_window(0, 0, window=self.cards, anchor="nw"); area.bind_all("<MouseWheel>", lambda e: area.winfo_exists() and area.yview_scroll((-1 if e.delta > 0 else 1) * (1 if sys.platform == "darwin" else 2), "units")); self.fill_people(); return top
+    def fill_people(self):
+        """One card per person. The faces are cut out in the background, so the window opens at once."""
+        ttk, tk = self.ttk, self.tk; self.crowd_now = self.result.sorted_people(); [w.destroy() for w in self.cards.winfo_children()]; self.faces, self.name_boxes = {}, []; blank = self.ImageTk.PhotoImage(Image.new("RGB", (128, 128), "#dcd8d1"), master=self.root); self.faces["blank"] = blank; n = 0; pics = []
+        for k, p in enumerate(self.crowd_now):
+            n += p["name"] is None; c = ttk.Frame(self.cards, padding=(0, 0, 14, 14)); c.grid(row=k // 5, column=k % 5, sticky="n"); look = dict(photos={q for q, *_ in p["sure"]}, who=p)
+            b = ttk.Button(c, image=blank, command=lambda look=look: self.see_person(look)); b.pack(); var = tk.StringVar(value=p["name"] or f"Person {n}"); e = ttk.Entry(c, textvariable=var, width=15, justify="center"); e.pack(pady=(4, 2)); self.name_boxes.append((e, var)); done = lambda ev=None, p=p, var=var, was=var.get(): self.rename(p, var.get(), was)
+            e.bind("<Return>", done); e.bind("<FocusOut>", done); e.bind("<FocusIn>", lambda ev, e=e: e.select_range(0, "end")); m = len(p["sure"]); ttk.Label(c, text=f"{m:,} photo" + "s" * (m != 1) if m else "Not found yet", style="Soft.TLabel").pack()
+            if p["maybe"]: ttk.Button(c, text=f"Check {len(p['maybe'])}", command=lambda k=k: self.check_person(k)).pack(pady=(4, 0))
+            if p["cover"] is not None: pics.append((p["cover"], b))
+        ask = sum(len(p["maybe"]) for p in self.crowd_now); named_ = sum(p["name"] is not None for p in self.crowd_now); self.crew_text.set(f"{len(self.crowd_now):,} people found, {named_:,} with a name. Write a name under a face, or add a picture of a face. Click a face to see the photos." + (f" {ask:,} photos are not certain: press Check to answer." if ask else "") if self.crowd_now else "No person was found in two or more photos. Add a picture of a face to search for someone.")
+        self.folder_button.state(["!disabled" if self.crowd_now else "disabled"]); self.cards.update_idletasks(); self.area.configure(scrollregion=self.area.bbox("all") or (0, 0, 1, 1)); self.round = getattr(self, "round", 0) + 1; mine, got = self.round, queue.Queue(); result = self.result
+        def cut():
+            for i, b in pics:
+                if mine != self.round: return
+                try: got.put((b, result.face_picture(i)))
+                except Exception: pass
+        def put():
+            while not got.empty():
+                b, path = got.get()
+                if mine != self.round or not b.winfo_exists(): return
+                with Image.open(path) as im: self.faces[str(b)] = pic = self.ImageTk.PhotoImage(ImageOps.fit(im.convert("RGB"), (128, 128), centering=(.5, .4)), master=self.root); b.configure(image=pic)
+            if self.crew.winfo_exists() and mine == self.round and (t.is_alive() or not got.empty()): self.root.after(80, put)
+        t = threading.Thread(target=cut, daemon=True); t.start(); self.root.after(80, put)
+    def see_person(self, look): self.crew.destroy(); self.look_at(look)
+    def rename(self, p, name, was):
+        if " ".join(name.split()) == " ".join(was.split()) or not self.crew.winfo_exists() or p not in self.crowd_now: return
+        self.result.name_person(p, name); self.root.after_idle(lambda: self.crew.winfo_exists() and self.fill_people())
+    def add_face(self, paths=None, name=None):
+        from tkinter import filedialog, simpledialog
+        paths = paths or filedialog.askopenfilenames(parent=self.crew, title="Choose one or more pictures of the same person", filetypes=[("Pictures", "*.jpg *.jpeg *.png *.heic *.JPG *.JPEG *.PNG *.HEIC"), ("All files", "*.*")])
+        if not paths: return
+        self.crew_text.set("Looking for the face in your picture"); self.crew.update_idletasks(); vectors, first = [], None
+        for path in paths:
+            try: found = faces_in(path, self.engine)
+            except Exception: found = []
+            if len(found) > 1: found = self.which_face(found)
+            if found: vectors.append(found[0][0]); first = first or found[0][1]
+        if not vectors: self.fill_people(); self.tell("No face was found", "Please choose a clear picture where the face looks at the camera and is not too small."); return
+        name = name or simpledialog.askstring("Name", "Whose face is this?", parent=self.crew)
+        if name and name.strip(): self.result.add_person(name, vectors)
+        self.fill_people()
+    def tell(self, title, text): from tkinter import messagebox; messagebox.showinfo(title, text, parent=self.crew)
+    def which_face(self, found):
+        """The picture shows several people: choose one."""
+        tk, ttk = self.tk, self.ttk; top = self.asking = tk.Toplevel(self.crew, bg=self.root["bg"]); top.title("Which person?"); top.transient(self.crew); f = ttk.Frame(top, padding=18); f.pack(); ttk.Label(f, text="This picture shows several people. Click the right face.").grid(columnspan=6, sticky="w", pady=(0, 10)); chosen_, keep = [], []
+        for k, x in enumerate(found[:18]): keep.append(self.ImageTk.PhotoImage(ImageOps.fit(x[1], (110, 110)), master=self.root)); ttk.Button(f, image=keep[-1], command=lambda x=x: (chosen_.append(x), top.destroy())).grid(row=1 + k // 6, column=k % 6, padx=3, pady=3)
+        self.crew.wait_window(top); return chosen_
+    def check_person(self, k):
+        """Shows the doubtful photos one by one: is this really the same person?"""
+        tk, ttk = self.tk, self.ttk; p = self.crowd_now[k]; todo = list(p["maybe"]); top = self.asking = tk.Toplevel(self.crew, bg=self.root["bg"]); top.title(p["name"]); top.transient(self.crew); f = ttk.Frame(top, padding=20); f.pack(); ttk.Label(f, text=f"Is this {p['name']}?", style="Head.TLabel").grid(columnspan=2, sticky="w", pady=(0, 10)); pics = []
+        for n, i in enumerate((p["cover"], None)): ttk.Label(f, text=("Certain", "Not certain")[n], style="Soft.TLabel").grid(row=1, column=n, sticky="w"); w = ttk.Label(f); w.grid(row=2, column=n, padx=(0, 12), pady=(2, 8)); pics.append(w)
+        note, held = tk.StringVar(), {}; ttk.Label(f, textvariable=note, style="Soft.TLabel").grid(row=3, columnspan=2, sticky="w")
+        def picture(w, i):
+            if i is None: return
+            with Image.open(self.result.face_picture(i)) as im: held[w] = self.ImageTk.PhotoImage(ImageOps.fit(im.convert("RGB"), (240, 240), centering=(.5, .4)), master=self.root); w.configure(image=held[w])
+        def step(yes=None):
+            if yes is not None: self.result.answer(p, todo.pop(0)[0], yes)
+            if not todo: top.destroy(); self.fill_people(); return
+            note.set(f"{todo[0][0]}    {len(todo)} to check"); picture(pics[1], todo[0][1])
+        row = ttk.Frame(f); row.grid(row=4, columnspan=2, sticky="e", pady=(14, 0)); self.no = ttk.Button(row, text="No", command=lambda: step(False)); self.no.pack(side="left", padx=(0, 8)); self.yes = ttk.Button(row, text="Yes", command=lambda: step(True)); self.yes.pack(side="left"); picture(pics[0], p["cover"]); step(); top.protocol("WM_DELETE_WINDOW", lambda: (top.destroy(), self.fill_people()))
+    def not_this_person(self):
+        """The photo in view was sorted to the wrong person."""
+        who = self.person["who"]; name = self.items()[self.at][0].name
+        if who["named"] is None: return
+        self.result.answer(who, name, False); self.person["photos"].discard(name); self.show() if self.items() else self.look_at(None)
+    def make_folders(self):
+        people = [p for p in self.crowd_now if p["sure"] and (p["name"] or not self.named_only.get())]; kinds = [k for k, v in self.kinds.items() if v.get()]
+        if not people or not kinds: self.tell("Nothing to do", "Choose corrected or original photos, and at least one person."); return
+        self.crew.destroy(); self.look_at(None); self.background(lambda photos, tell: (self.result.person_folders(people, kinds, tell), f"People, with a folder for {len(people):,} " + ("person" if len(people) == 1 else "people"))[1], "Making the folders for each person")
 
     def export_window(self):
         tk, ttk = self.tk, self.ttk; top = tk.Toplevel(self.root, bg=self.root["bg"]); top.title("Copies for print and phone"); top.transient(self.root); f = ttk.Frame(top, padding=20); f.pack(); n = len(self.items())
@@ -1892,12 +2042,12 @@ class Window:
         self.filter = tk.StringVar(value=self.VIEWS[0]); self.person = None
         self.export_button = ttk.Button(tools, text="Copies for print and phone", command=self.export_window); self.export_button.pack(side="right", padx=(8, 0))
         self.video_button = ttk.Button(tools, text="Slideshow", command=self.video_window); self.video_button.pack(side="right", padx=(8, 0))
-        self.people_button = ttk.Button(tools, text="People", command=self.people_window); self.people_button.pack(side="right", padx=(8, 0))
+        self.people_button = ttk.Button(tools, text="Sort by person", command=self.people_window); self.people_button.pack(side="right", padx=(8, 0))
         self.pick = ttk.Combobox(tools, textvariable=self.filter, values=self.VIEWS, state="readonly", width=16); self.pick.pack(side="right"); self.pick.bind("<<ComboboxSelected>>", lambda e: self.look_at(None))
         row = ttk.Frame(f); row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(14, 0)); self.details = tk.StringVar(value="\n")
         ttk.Label(f, text="Corrected in this photo", style="Head.TLabel").grid(row=8, column=0, sticky="w", pady=(14, 2)); ttk.Label(f, textvariable=self.details, wraplength=940, justify="left").grid(row=9, column=0, columnspan=2, sticky="w")
         make = lambda text, do, side, pad: (b := ttk.Button(row, text=text, command=do)).pack(side=side, padx=pad) or b
-        self.back = make("Previous", lambda: self.turn(-1), "left", (0, 8)); self.next = make("Next", lambda: self.turn(1), "left", (0, 8)); self.latest = make("Newest", lambda: self.turn(0), "left", 0)
+        self.back = make("Previous", lambda: self.turn(-1), "left", (0, 8)); self.next = make("Next", lambda: self.turn(1), "left", (0, 8)); self.latest = make("Newest", lambda: self.turn(0), "left", 0); self.wrong = make("Not this person", self.not_this_person, "left", (16, 0)); self.wrong.pack_forget()
         self.stop = make("Pause", self.pause_or_go, "right", (8, 0)); self.settings = make("Settings", self.show_settings, "right", (8, 0))
         self.open_report = make("Open report", lambda: (self.finish_report(), open_path(self.result.report)), "right", (8, 0)); self.open_out = make("Open new folder", lambda: open_path(self.target), "right", (8, 0))
         self.root.bind("<Left>", lambda e: self.view.winfo_ismapped() and self.turn(-1)); self.root.bind("<Right>", lambda e: self.view.winfo_ismapped() and self.turn(1))
@@ -1932,7 +2082,7 @@ class Window:
     def buttons(self):
         on = lambda b, yes: b.state(["!disabled" if yes else "disabled"]); items = self.items(); last = len(items) - 1; ready = self.result is not None and not self.busy; p = items[self.at][0] if 0 <= self.at <= last else None
         for n, b in self.uses.items(): on(b, ready and p is not None and n in p.sources)
-        on(self.export_button, ready and p is not None and p.file is not None); on(self.people_button, ready and bool(self.result.people)); on(self.video_button, ready and p is not None and p.file is not None); self.pick.state(["!disabled" if ready else "disabled"])
+        on(self.export_button, ready and p is not None and p.file is not None); on(self.people_button, ready and bool(self.result.crowd)); show_ = ready and self.person and self.person["who"]["named"] is not None and p is not None; self.wrong.configure(text=f"Not {self.person['who']['name']}") if show_ else None; self.wrong.pack(side="left", padx=(16, 0)) if show_ else self.wrong.pack_forget(); on(self.video_button, ready and p is not None and p.file is not None); self.pick.state(["!disabled" if ready else "disabled"])
         on(self.back, self.at > 0); on(self.next, self.at < last); on(self.latest, self.at < last); on(self.settings, not self.busy); on(self.open_report, self.result is not None and not self.busy); on(self.open_out, bool(self.photos))
         self.stop.configure(text="Carry on" if not self.busy and self.result is None else "Pause"); on(self.stop, self.busy and not self.pause.is_set() or not self.busy and self.result is None)
     def show_settings(self): self.finish_report(); self.view.grid_remove(); self.main.grid()

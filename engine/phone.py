@@ -79,9 +79,37 @@ def prepare(ask):
         except Exception as e: print("face skipped:", type(e).__name__, e); return None
     engine._measure = careful; return pf, engine
 
+# ---- who is who: small records that the page keeps with each photo
+import base64
+def record(pf, c, pixels, scale):
+    """One face: what it looks like to the app, and a small picture. `pixels` may be a smaller copy of the photo."""
+    crop = pf.face_crop(pixels, [b * scale for b in c["box"]]); b = io.BytesIO(); from PIL import Image
+    if min(crop.shape[:2]) < 2: return None
+    crop = pf.shrink(crop, 220)[0]; Image.fromarray(np.ascontiguousarray(crop)).save(b, "JPEG", quality=84)
+    return dict(photo=c["photo"], v=base64.b64encode(np.float32(c["v"]).tobytes()).decode(), w=round(c["w"], 1), yaw=round(c["yaw"], 1), open=c["open"], clear=c["clear"], pic=base64.b64encode(b.getvalue()).decode())
+def records(pf, r):
+    out, have = [], {p.name for p in r.photos}; work = r.out / "PhotoFix data"; seen = {}
+    for c in r.crowd:
+        if c["photo"] not in have: continue
+        if c["photo"] not in seen: small = np.rot90(pf.load(pf.small_copy(work, c["photo"], "before")).pixels, c["turn"]); size = pf.load_width(c["path"]) if c["turn"] % 2 == 0 else None; seen = {c["photo"]: (small, size)}
+        small, size = seen[c["photo"]]
+        if size is None:
+            from PIL import Image
+            with Image.open(c["path"]) as im: size = im.size[0] if im.getexif().get(274, 1) >= 5 else im.size[1]
+        out.append(record(pf, c, small, small.shape[1] / size))
+    return [x for x in out if x]
+def scan(pf, engine, path):
+    """The faces in one picture, upright, largest first."""
+    p = pf.load(path); pf.turn(p, engine.upright(p)); f = sorted(engine.find_faces(p), key=lambda f: -f.box[2]); return json.dumps([x for x in (record(pf, c, p.pixels, 1) for c in pf.crowd_of("", f, pf.BLURRED_BELOW / 2)) if x])
+def people(pf, asked):
+    d = json.loads(asked); vec = lambda s: np.frombuffer(base64.b64decode(s), np.float32); crowd = [dict(c, v=vec(c["v"])) for c in d["crowd"]]
+    r = pf.sort_people(crowd, [dict(n, faces=[vec(v) for v in n["faces"]]) for n in d["named"]], pf.SAME_PERSON_AT, pf.LOOKALIKE_GAP)
+    for p in r: p["samples"] = [] if p["name"] else [base64.b64encode(v.tobytes()).decode() for v in pf.samples(p, crowd)]
+    return json.dumps(r)
+
 def correct(pf, engine, source, out, options, tell, show):
     """Corrects one set of photos. show(info, before, after, photo) gets each one as soon as it is ready."""
     def ready(p, before, after):
         path = p.file.resolve(); show(json.dumps(dict(name=p.name, file=p.file.name, what=p.what, doubles=[n for n in p.group if n != p.name] if p.final else [], details=p.details() if p.what != "already good" else [], final=p.final)), before.read_bytes(), after.read_bytes(), str(path), p.final)
     r = pf.run(source, out, engine=engine, quiet=True, progress=tell, options=pf.Options(**{k: v for k, v in options.items() if v is not None}), on_saved=ready)
-    return json.dumps(dict(total=r.total, saved=len(r.photos), left_out=r.left_out, skipped=[n for n, _ in r.skipped]))
+    return json.dumps(dict(total=r.total, saved=len(r.photos), left_out=r.left_out, skipped=[n for n, _ in r.skipped], faces=records(pf, r)))
