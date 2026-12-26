@@ -125,6 +125,7 @@ class Photo:
     exif: bytes
     icc: bytes | None
     camera: str = ""
+    tagged: bool = False        # the camera wrote down which way was up
 
 def find_photos(folder: Path) -> list[Path]:
     return sorted(p for p in Path(folder).rglob("*")
@@ -138,7 +139,7 @@ def is_srgb(icc: bytes) -> bool:
 def load(path: Path) -> Photo:
     try:
         with Image.open(path) as im:
-            icc, exif = im.info.get("icc_profile"), im.getexif(); camera = str(exif.get(272) or "").strip("\0 ")
+            icc, exif = im.info.get("icc_profile"), im.getexif(); camera = str(exif.get(272) or "").strip("\0 "); tagged = exif.get(274) in range(1, 9)
             taken = exif.get_ifd(0x8769).get(36867) or exif.get(306)
             im = ImageOps.exif_transpose(im)
             if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
@@ -158,7 +159,12 @@ def load(path: Path) -> Photo:
         raise BadPhoto(f"{type(e).__name__}: {e}") from e
     try: when = datetime.strptime(str(taken).strip("\0 ")[:19], "%Y:%m:%d %H:%M:%S")
     except ValueError: when = None
-    return Photo(Path(path), pixels, when, raw, icc, camera)
+    return Photo(Path(path), pixels, when, raw, icc, camera, tagged)
+
+def turn(photo: Photo, quarters: int) -> Photo:
+    """Turns a photo by quarters, to the left. Pixels only change places, so nothing is lost."""
+    if quarters % 4: photo.pixels = np.ascontiguousarray(np.rot90(photo.pixels, quarters))
+    return photo
 
 def output_name(rel: Path) -> Path:
     """1.jpg stays 1.jpg; 1.heic becomes 1_heic.jpg, so equal names never collide."""
@@ -435,6 +441,19 @@ class Engine:
             t.people = mp.solutions.selfie_segmentation.SelfieSegmentation(model_selection=0)
         return t
 
+    def upright(self, photo: Photo) -> int:
+        """How many quarters to turn a photo that lies on its side. Faces tell which way is up; 0 when in doubt."""
+        small = cv2.cvtColor(shrink(shrink(photo.pixels, 1920)[0], 800)[0], cv2.COLOR_RGB2BGR); detector = self.tools().detector; seen = []
+        for k in range(4):
+            im = np.ascontiguousarray(np.rot90(small, k)); detector.setInputSize(im.shape[1::-1]); got = detector.detect(im)[1]; up = []
+            for r in ([] if got is None else got):
+                d = (r[10:12] + r[12:14] - r[4:6] - r[6:8]) / 2                     # from the eyes to the mouth
+                if r[14] > .8 and r[2] >= 26 and d[1] > .85 * np.hypot(*d): up.append(float(r[14]))
+            seen.append(up)
+            if k == 0 and len(up) >= 2: return 0                                    # several upright faces: nothing to do
+        best = max(range(4), key=lambda k: sum(seen[k])); need = 2 if photo.tagged else 1       # someone may really be lying down, so a camera's own word counts more than one face
+        return best if len(seen[best]) >= max(need, 3 * len(seen[0])) else 0
+
     def find_faces(self, photo: Photo) -> list[Face]:
         img = photo.pixels; h, w = img.shape[:2]; rows = []; detector = self.tools().detector; middle, _ = shrink(img, 1920)
         for side in (1920, 512):                    # small faces, then very large ones
@@ -445,7 +464,10 @@ class Engine:
         rows.sort(key=lambda r: -r[14]); keep = []
         for r in rows:
             if all(overlap(r[:4], q[:4]) < .35 for q in keep): keep.append(r)
-        faces = [self._measure(img, r) for r in keep if r[2] >= SMALLEST_FACE]
+        def careful(r):                             # one difficult face is left as it is; it never costs the whole photo
+            try: return self._measure(img, r)
+            except (cv2.error, ValueError, IndexError, FloatingPointError, np.linalg.LinAlgError): return None
+        faces = [careful(r) for r in keep if r[2] >= SMALLEST_FACE]
         return sorted((f for f in faces if f), key=lambda f: -f.box[2])
 
     def _measure(self, img, row) -> Face | None:
@@ -471,7 +493,7 @@ class Engine:
         lift = (l[[13, 14]].mean(0) - l[[61, 291]].mean(0)) @ down / (width + 1e-6)
         smile = np.clip((lift + .02) / .16, 0, 1) * .5 + np.clip((width / np.linalg.norm(l[33] - l[263]) - .5) / .25, 0, 1) * .5
         fc = cv2.resize(crop[int(l[10][1]) if l[10][1] > 0 else 0:max(int(l[152][1]), 1), max(int(l[234][0]), 0):max(int(l[454][0]), 1)], (160, 200), interpolation=cv2.INTER_AREA) \
-            if l[454][0] - l[234][0] > 5 else crop
+            if min(l[454][0] - l[234][0], l[152][1] - max(l[10][1], 0)) > 5 else crop
         sharp = cv2.Laplacian(cv2.cvtColor(fc, cv2.COLOR_RGB2GRAY), cv2.CV_32F).var()
         # identity needs only the area around the face, which saves converting the whole photo
         r = row.copy(); r[:2] -= (x0, y0); r[4:14:2] -= x0; r[5:14:2] -= y0; r[:14] *= k
@@ -633,6 +655,7 @@ class Recipe:
     crop: tuple = ()            # left, top, right, bottom as shares of the photo
     scale: float = 1.           # enlargement of a small photo
     fringe: bool = False        # purple or green edges beside bright areas
+    turn: int = 0               # quarters to the left, for a photo that lies on its side
 
 def shrink(img, side=1024):
     k = min(1., side / max(img.shape[:2]))
@@ -720,7 +743,7 @@ def chosen(r: Recipe, o: Options) -> Recipe:
     if not o.color: off.update(temperature=0., tint=0., saturation=1.)
     if not o.light: off.update(exposure=1., shadows=0., highlights=0., contrast=0.)
     if not o.clean: off.update(denoise=0., sharpen=0., clarity=0.)
-    if not o.straighten: off.update(tilt=0.)
+    if not o.straighten: off.update(tilt=0., turn=0)
     if not o.red_eye: off.update(red_eye=False)
     if not o.chin: off.update(chin=False)
     if not o.skin: off.update(skin=False)
@@ -733,7 +756,7 @@ def chosen(r: Recipe, o: Options) -> Recipe:
 def already_good(r: Recipe) -> bool:
     """True when a correction would hardly be visible, so the photo is better left alone."""
     return (abs(r.temperature) < .02 and abs(r.tint) < .02 and .95 < r.exposure < 1.06 and r.shadows < .1
-            and r.contrast < 3 and r.denoise < .15 and not r.tilt and not r.red_eye and not r.chin and not r.skin and not r.fringe and not r.crop and r.scale == 1)
+            and r.contrast < 3 and r.denoise < .15 and not r.tilt and not r.red_eye and not r.chin and not r.skin and not r.fringe and not r.crop and r.scale == 1 and not r.turn)
 
 def share_recipe(recipes: list[Recipe]) -> list[Recipe]:
     t, ti = (float(np.median([getattr(r, n) for r in recipes])) for n in ("temperature", "tint"))
@@ -1015,11 +1038,11 @@ def calmer(r: Recipe, much=.45) -> Recipe:
 
 def correct(photo: Photo, faces, r: Recipe, o: Options, small):
     """Corrects a photo and checks the result. Returns pixels, the correction used, and what was done; None when nothing helps."""
-    for step in (r, calmer(r), Recipe(tilt=r.tilt, red_eye=r.red_eye, chin=r.chin, skin=r.skin, crop=r.crop, scale=r.scale)):
+    for step in (r, calmer(r), Recipe(turn=r.turn, tilt=r.tilt, red_eye=r.red_eye, chin=r.chin, skin=r.skin, crop=r.crop, scale=r.scale)):
         notes = []; out = apply_recipe(photo, faces, step, o, notes); m, (w, _) = frame(photo.pixels.shape[1::-1], step); after = shrink(out)[0]
         n, size = frame(small.shape[1::-1], replace(step, scale=1.)); before = cv2.warpAffine(small, n, size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         if not worse(before, after, [move_face(f, m) for f in faces], after.shape[1] / w): return out, step, notes
-    return None, r, []
+    return (photo.pixels, Recipe(turn=r.turn), []) if r.turn else (None, r, [])
 
 JAW = [172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397]
 
@@ -1248,6 +1271,7 @@ class Saved:
             if r.shadows > .04: done.append("Dark areas lightened")
             if r.highlights: done.append("Bright areas softened")
             if r.contrast > 1: done.append("Haze removed")
+            if r.turn: done.append("Turned upright")
             if r.tilt: done.append(f"Straightened {abs(r.tilt):.1f} degrees")
             if r.denoise > .03: done.append("Color grain reduced")
             if r.clarity: done.append("More depth")
@@ -1458,7 +1482,7 @@ def find_people(shots, info, corrected, work) -> list:
     people = sorted(people, key=lambda x: -x[0])[:60]
     for _, d, f, s, kind in people:
         if not d["picture"].exists():
-            img = load(s.path).pixels; x, y, w, h = f.box; m = .35
+            img = turn(load(s.path), info[id(s)][1].turn).pixels; x, y, w, h = f.box; m = .35
             thumb(work, info[id(s)][0], kind, img[max(int(y - h * m), 0):int(y + h * (1 + m)), max(int(x - w * m), 0):int(x + w * (1 + m))], 360)
     return [d for _, d, *_ in people]
 
@@ -1537,7 +1561,7 @@ def run(source, out, engine=None, quiet=False, progress=None, options: Options |
 
 def _run(source, out, work, store, files, engine, tell, o, on_saved) -> RunResult:
     shots, info, skipped, n = [], {}, [], workers(); cv2.setNumThreads(max((os.cpu_count() or 2) // n, 1))
-    names = [f.relative_to(source).as_posix() for f in files]; stamps = [f"{file_stamp(f)}-15-{o.strength}-{o.crop}-{SMALLEST_FACE}" for f in files]
+    names = [f.relative_to(source).as_posix() for f in files]; stamps = [f"{file_stamp(f)}-16-{o.strength}-{o.crop}-{o.straighten}-{SMALLEST_FACE}" for f in files]
     good = work / "corrected"
     known = {name: row for name in names if (row := store.get(name))}
     todo = [i for i, name in enumerate(names) if name not in known or known[name][0] != stamps[i] or known[name][3]]
@@ -1545,11 +1569,11 @@ def _run(source, out, work, store, files, engine, tell, o, on_saved) -> RunResul
     def look(i):
         t = time.time()
         try:
-            p = load(files[i]); path = files[i]; middle = shrink(p.pixels, 1920)[0]; small = shrink(middle)[0]; faces = engine.find_faces(p); gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+            p = load(files[i]); path = files[i]; thumb(work, names[i], "before", p.pixels); quarters = engine.upright(p) if o.straighten else 0; turn(p, quarters); middle = shrink(p.pixels, 1920)[0]; small = shrink(middle)[0]; faces = engine.find_faces(p); gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
             d = dict(taken=p.taken_at and p.taken_at.isoformat(), print=[round(float(v), 1) for v in fingerprint(small)],
                      sharp=float(cv2.Laplacian(gray, cv2.CV_32F).var()),
                      size=p.pixels.shape[1::-1], camera=p.camera)
-            full = make_recipe(p, faces, o.strength, small, engine.tools().people.process(shrink(small, 512)[0]).segmentation_mask if o.crop and faces else None); thumb(work, names[i], "before", middle); recipe = chosen(full, o); key, notes, pixels = None, [], None
+            full = make_recipe(p, faces, o.strength, small, engine.tools().people.process(shrink(small, 512)[0]).segmentation_mask if o.crop and faces else None); full.turn = quarters; recipe = chosen(full, o); key, notes, pixels = None, [], None
             if not (o.keep_good and already_good(recipe)):      # correct it now, while it is open
                 pixels, used, notes = correct(p, faces, recipe, o, small)
                 if used is not recipe or pixels is None: full = replace(full, **{n: getattr(used, n) for n in ("temperature", "tint", "exposure", "shadows", "highlights", "contrast", "saturation", "clarity", "sharpen", "denoise")}) if pixels is not None else Recipe(); recipe = chosen(full, o)
@@ -1595,7 +1619,7 @@ def _run(source, out, work, store, files, engine, tell, o, on_saved) -> RunResul
     def _corrected(s) -> Path:
         name, r, _ = info[id(s)]; path = good / output_name(Path(name)); key = json.dumps([asdict(r), o.red_eye, o.skin])
         if store.get(name)[2] != key or not path.exists():
-            t = time.time(); p = load(s.path); notes = []; pixels = apply_recipe(p, s.faces, r, o, notes); store.note(name, notes)
+            t = time.time(); p = turn(load(s.path), r.turn); notes = []; pixels = apply_recipe(p, s.faces, r, o, notes); store.note(name, notes)
             save(p, pixels, source, good); thumb(work, name, "after", pixels); store.corrected(name, key, (time.time() - t) / n)
         return path
     straight = lambda s: frame(info[id(s)][2], info[id(s)][1])[0]
@@ -1740,7 +1764,7 @@ def new_folder_for(source) -> Path: return Path(source).with_name(Path(source).n
 
 class Window:
     """The app window: choose a folder, set the checkmarks, press Start."""
-    PHOTO = [("color", "Natural colors"), ("light", "Dark or bright photos"), ("straighten", "Straighten tilted photos"), ("crop", "Crop empty space at the edges"),
+    PHOTO = [("color", "Natural colors"), ("light", "Dark or bright photos"), ("straighten", "Turn and straighten photos"), ("crop", "Crop empty space at the edges"),
              ("clean", "Less grain, more depth, sharp for print"), ("weak", "Small WhatsApp photos larger and cleaner"), ("cameras", "Same skin color from every camera")]
     PEOPLE = [("open_eyes", "Open closed and half-closed eyes"), ("eyes_forward", "Eyes looking aside in posed photos"), ("smiles", "Open mouths and missing smiles"), ("red_eye", "Red-eye and dull eyes"),
               ("skin", "Skin, dark circles, teeth and glasses"), ("chin", "Double chin, softened with light"), ("even", "More light on people in shadow")]
