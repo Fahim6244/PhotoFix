@@ -70,6 +70,7 @@ def prepare(ask):
     solutions = types.SimpleNamespace(face_mesh=types.SimpleNamespace(FaceMesh=lambda **k: Mesh(ask)), selfie_segmentation=types.SimpleNamespace(SelfieSegmentation=lambda **k: None))
     sys.modules["mediapipe"] = types.SimpleNamespace(solutions=solutions); m = match.Matcher(gzip.decompress((HERE / "match.onnx.gz").read_bytes()), np.fromfile(HERE / "middle.bin", np.float32))
     pf.Ahead, pf.workers = OneByOne, lambda *a: 1; pf.SAME_PERSON_AT, pf.SAME_IN_DOUBLES = .55, .42            # the phone's smaller matching model has its own scale
+    small = pf.thumb; pf.thumb = lambda work, name, kind, pixels, side=720: small(work, name, kind, pixels, 1600 if side == 720 else side)      # large enough for the full screen
     link = lambda a, b, **k: os.symlink(a, b); pf.shutil = types.SimpleNamespace(copy2=link, disk_usage=lambda p: types.SimpleNamespace(free=10**12)); pf.place = lambda a, b: (b.parent.mkdir(parents=True, exist_ok=True), b.is_symlink() and b.unlink(), link(a, b))
     return pf, pf.Engine(identify=lambda bgr, row: m(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), last["p"]))
 
