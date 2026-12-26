@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>PhotoFix</title>
+<meta name="description" content="Choose your photos and get them back corrected: light, colors, eyes, smiles and skin. The photos stay on your own device.">
+<meta name="theme-color" content="#7b1636"><link rel="manifest" href="app.webmanifest"><link rel="icon" href="icon.png"><link rel="apple-touch-icon" href="icon.png">
+<meta name="claude:search" content="A photo correction tool for phones. You choose photos, press Start, and it corrects light, color, eyes, smiles and skin on the phone itself, shows before and after side by side, lists what it corrected, and saves the finished photos. Also known as a photo fixer, photo retoucher or batch photo editor.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1a1013);--ink:light-dark(#24161a,#f6ecee);--soft:light-dark(#6f5a60,#bda6ac);--line:light-dark(#e6dadd,#43303a);--main:#7b1636;--go:#ffbe2e;--link:light-dark(#7b1636,#ffbe2e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 -apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+main{max-width:760px;margin:auto;padding:20px 16px 60px}h1{font-size:36px;line-height:1.05;margin:0;letter-spacing:-.02em}h2{font-size:21px;margin:0 0 6px}p{margin:0 0 12px}
+button,.pick{font:inherit;font-weight:650;min-height:52px;padding:12px 20px;border:0;border-radius:12px;background:var(--go);color:#2b1200;cursor:pointer;display:flex;align-items:center;justify-content:center;text-align:center;width:100%}
+button.plain{background:none;color:var(--link);border:1.5px solid var(--line)}button:disabled{opacity:.45}:focus-visible,.pick:focus-within{outline:3px solid var(--link);outline-offset:3px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>header{background:var(--main);color:#fff}header div{max-width:760px;margin:auto;padding:26px 16px 22px}header p{margin:8px 0 18px;color:#ffe3ea}.pick input{position:absolute;opacity:0;width:1px;height:1px}</style>
+<header><div><h1>PhotoFix</h1><p>Choose your photos and get them back corrected. They stay on your device and are not uploaded.</p>
+<label class="pick" id="pickbox"><span id="picktext">Choose photos</span><input type="file" id="pick" accept="image/jpeg,image/png" multiple></label></div></header>
+<main>
+<style>#box{border:1.5px solid var(--line);border-radius:14px;padding:4px 16px;margin:0 0 16px}summary{min-height:48px;display:flex;align-items:center;font-weight:650;cursor:pointer}summary::after{content:"Change";margin-inline-start:auto;color:var(--link);font-weight:500}details[open] summary::after{content:"Close"}
+#box label{display:flex;gap:12px;align-items:center;min-height:46px;border-top:1px solid var(--line)}#box input{width:22px;height:22px;flex:none;accent-color:var(--main)}#note{color:var(--soft);font-size:15px}#bad{border-radius:12px;background:light-dark(#fde8ea,#4a1a25);padding:12px 14px;overflow-wrap:anywhere}</style>
+<section id="setup"><details id="box"><summary>What to correct</summary><div id="opts"></div></details><button id="start" disabled>Start</button><p id="note" style="margin-top:12px">Choose the photos first. For closed eyes, add other photos of the same people too.</p></section>
+<p id="bad" role="alert" hidden></p>
+<style>#run{margin:4px 0 22px}#num{font-size:46px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums}.bar{height:12px;border-radius:6px;background:var(--line);overflow:hidden;margin:10px 0}.bar i{display:block;height:100%;width:0;background:var(--main);transition:width .4s}:root[data-theme=dark] .bar i{background:var(--go)}@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .bar i{background:var(--go)}}#left{color:var(--soft)}</style>
+<section id="run" hidden><div id="num">0%</div><div class="bar" role="progressbar" aria-label="Progress"><i id="fill"></i></div><p id="left"></p><button class="plain" id="stop">Stop</button></section>
+<style>#pair{display:grid;grid-template-columns:1fr 1fr;gap:6px}#pair figure{margin:0}#pair img{width:100%;display:block;border-radius:8px;background:var(--line)}#pair figcaption{font-size:15px;color:var(--soft);padding-top:4px}#name{font-weight:650;overflow-wrap:anywhere;margin:14px 0 2px}#did{margin:0 0 14px;padding-inline-start:20px}#strip{display:flex;gap:8px;overflow-x:auto;padding:4px 4px 12px;margin:18px -4px 0}#strip button{flex:0 0 76px;height:76px;min-height:0;padding:0;border-radius:10px;overflow:hidden;background:var(--line);border:3px solid transparent}#strip button[aria-pressed=true]{border-color:var(--link)}#strip img{width:100%;height:100%;object-fit:cover}.two{display:grid;gap:10px;margin-top:12px}</style>
+<section id="view" hidden><h2 id="count"></h2><div id="pair"><figure><img id="a" alt="Photo before correction"><figcaption>Before</figcaption></figure><figure><img id="b" alt="Photo after correction"><figcaption>After</figcaption></figure></div>
+<p id="name"></p><p id="what" style="color:var(--soft)"></p><ul id="did"></ul><button id="one">Save this photo</button><div id="strip"></div><div class="two"><button class="plain" id="all">Save all</button><button class="plain" id="again">Remove these and start again</button></div><p id="saved" role="status" style="color:var(--soft);margin-top:10px"></p></section>
+</main>
+<script type="module">
+const $ = i => document.getElementById(i), OPTS = [['open_eyes', 'Open closed and half-closed eyes'], ['eyes_forward', 'Turn eyes to the camera'], ['smiles', 'Smiles and open mouths'], ['chin', 'Double chin'], ['skin', 'Skin, teeth and glasses'], ['light', 'Light'], ['color', 'Natural colors'], ['straighten', 'Straighten tilted photos'], ['one_of_similar', 'Save only the best of double photos'], ['keep_good', 'Leave photos that are already good']];
+for (const [k, t] of OPTS) { const l = document.createElement('label'), c = document.createElement('input'); c.type = 'checkbox'; c.id = 'o-' + k; c.checked = true; l.append(c, t); $('opts').append(l); }
+let files = [], items = [], at = -1, worker, live = false, lock, done = 0, total = 0, t0 = 0, follow = true, urls = [], sets = [], part = 0;
+// finished photos are kept in this browser, so a closed page does not lose them
+const db = new Promise(r => { try { const q = indexedDB.open('photofix', 1); q.onupgradeneeded = () => q.result.createObjectStore('p', {autoIncrement: true}); q.onsuccess = () => r(q.result); q.onerror = () => r(null); } catch { r(null); } });
+const keep = async x => { try { (await db)?.transaction('p', 'readwrite').objectStore('p').add(x); } catch {} };
+const empty = async () => { try { (await db)?.transaction('p', 'readwrite').objectStore('p').clear(); } catch {} };
+const fail = t => { $('bad').hidden = !t; $('bad').textContent = t || ''; };
+const size = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(n / 1e6)) + ' MB';
+$('pick').onchange = () => {
+  const seen = new Map(); files = [...$('pick').files].sort((a, b) => a.lastModified - b.lastModified || a.name.localeCompare(b.name, undefined, {numeric: true})).map(f => {       // phones often call every photo "image.jpg"
+    const n = seen.get(f.name) || 0; seen.set(f.name, n + 1); const i = f.name.lastIndexOf('.'), name = f.name.replace(/[\\/]/g, '_'); return n ? new File([f], name.slice(0, i) + '-' + (n + 1) + name.slice(i), {type: f.type, lastModified: f.lastModified}) : f; });
+  $('start').disabled = !files.length; $('picktext').textContent = files.length ? files.length + (files.length > 1 ? ' photos chosen' : ' photo chosen') : 'Choose photos'; $('start').textContent = files.length ? 'Start correcting ' + files.length + (files.length > 1 ? ' photos' : ' photo') : 'Start'; fail();
+};
+// long lists are worked through in sets, cut where the longest pause between photos is, so doubles stay together
+function cut(list) { const out = []; while (list.length > 30) { let best = 24, gap = -1; for (let i = 16; i <= 28; i++) { const g = list[i].lastModified - list[i - 1].lastModified; if (g > gap) { gap = g; best = i; } } out.push(list.slice(0, best)); list = list.slice(best); } if (list.length) out.push(list); return out; }
+const words = s => s < 60 ? 'less than a minute' : s < 3600 ? 'about ' + Math.round(s / 60) + (Math.round(s / 60) === 1 ? ' minute' : ' minutes') : 'about ' + Math.floor(s / 3600) + ' h ' + Math.round(s % 3600 / 60) + ' min';
+function progress(inside) { const x = Math.min((done + inside) / Math.max(total, 1), 1), s = (performance.now() - t0) / 1000; $('num').textContent = Math.floor(x * 100) + '%'; $('fill').style.width = x * 100 + '%'; $('fill').parentNode.setAttribute('aria-valuenow', Math.floor(x * 100)); $('left').textContent = (done + inside >= 1.5 ? (w => w[0].toUpperCase() + w.slice(1))(words(s / x - s)) + ' left. ' : 'Working out the time. ') + 'Keep this page open and the screen on.'; }
+function boot() {
+  worker = new Worker('engine/worker.mjs', {type: 'module'}); worker.onerror = e => ended('PhotoFix could not start here. ' + (e.message || '')); worker.onmessage = e => got(e.data); worker.postMessage({type: 'start'});
+}
+function next() { const set = sets[part]; worker.postMessage({type: 'work', files: set, options: Object.fromEntries(OPTS.map(([k]) => [k, $('o-' + k).checked]))}); }
+function got(m) {
+  if (!live) return;
+  if (m.type === 'loading') { $('left').textContent = 'Getting ready, ' + Math.round(m.part * 100) + '%. The first time loads about 44 MB, so Wi-Fi is best.'; }
+  else if (m.type === 'ready') { if (!done) t0 = performance.now(); next(); }
+  else if (m.type === 'step') { const n = sets[part].length, f = (m.i + .5) / Math.max(m.n, 1); progress(n * (m.stage === 'check' ? .75 * f : .75 + .25 * f)); }
+  else if (m.type === 'photo') { const x = {...m.info, before: m.before, after: m.after, photo: m.photo, part}; const i = items.findIndex(q => q.name === x.name && q.part === part); if (i < 0) items.push(x); else items[i] = x; if (x.final) keep(x); if (follow || i === at) at = i < 0 ? items.length - 1 : i; draw(); }
+  else if (m.type === 'done') { skipped.push(...m.result.skipped); leftOut += m.result.left_out; items = items.filter(q => q.part !== part || q.final); at = Math.min(at, items.length - 1); done += sets[part].length; part++; progress(0); if (part >= sets.length) ended(); else if (m.heap > 7e8) { worker.terminate(); boot(); } else next(); draw(); }
+  else if (m.type === 'problem') ended(/memory|allocat/i.test(m.text) ? 'The phone ran out of memory. Close other apps and try fewer photos.' : 'Something went wrong: ' + m.text);
+}
+let skipped = [], leftOut = 0;
+$('start').onclick = async () => {
+  if (typeof OffscreenCanvas === 'undefined' || typeof WebAssembly === 'undefined') return fail('This browser is too old for PhotoFix. Please update your phone, or open the link on a newer one.');
+  fail(); live = true; follow = true; skipped = []; leftOut = 0; done = 0; part = items.length ? Math.max(...items.map(q => q.part)) + 1 : 0; const first = part; total = files.length; sets = [...Array(first), ...cut(files)]; t0 = performance.now(); $('setup').hidden = true; $('pickbox').hidden = true; $('run').hidden = false; $('num').textContent = '0%'; $('fill').style.width = 0; boot();
+  try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+};
+function ended(problem) {
+  live = false; worker?.terminate(); worker = null; try { lock?.release(); } catch {} $('run').hidden = true; $('setup').hidden = false; $('pickbox').hidden = false; items = items.filter(q => q.final); at = items.length ? Math.max(0, Math.min(at, items.length - 1)) : -1; files = []; $('pick').value = ''; $('pick').dispatchEvent(new Event('change')); $('picktext').textContent = 'Choose more photos'; draw();
+  $('saved').textContent = [leftOut ? leftOut + (leftOut > 1 ? ' doubles' : ' double') + ' left out.' : '', skipped.length ? 'Could not open: ' + skipped.join(', ') + '.' : ''].filter(Boolean).join(' '); fail(problem);
+}
+$('stop').onclick = () => ended();
+const url = b => { const u = URL.createObjectURL(b); return u; };
+function draw() {
+  $('view').hidden = !items.length; if (!items.length) return; const x = items[at < 0 ? at = items.length - 1 : at]; urls.forEach(u => URL.revokeObjectURL(u)); urls = [url(x.before), url(x.after)]; $('a').src = urls[0]; $('b').src = urls[1];
+  const n = items.filter(q => q.final).length; $('count').textContent = live ? items.length + (items.length > 1 ? ' photos corrected so far' : ' photo corrected so far') : n + (n > 1 ? ' photos ready' : ' photo ready'); $('name').textContent = x.file;
+  $('what').textContent = (x.what === 'already good' ? 'Already good, kept as it is.' : x.what === 'please check' ? 'Please check this one: something could not be corrected.' : (x.doubles.length ? 'Best of ' + (x.doubles.length + 1) + ' doubles. ' : '') + 'Corrected in this photo:');
+  $('did').replaceChildren(...x.details.map(t => { const l = document.createElement('li'); l.textContent = t; return l; })); $('one').disabled = !x.photo; $('one').textContent = x.photo ? 'Save this photo' : 'Finishing this photo'; $('all').disabled = live || !n; $('all').hidden = $('again').hidden = live;
+  const s = $('strip'); while (s.children.length > items.length) s.lastChild.remove();
+  items.forEach((q, i) => { let c = s.children[i]; if (!c) { c = document.createElement('button'); c.append(new Image()); c.onclick = () => { at = i; follow = false; draw(); }; s.append(c); } if (c.of !== q) { c.of = q; URL.revokeObjectURL(c.firstChild.src); c.firstChild.src = url(q.after); c.setAttribute('aria-label', q.file); } c.setAttribute('aria-pressed', i === at); });
+}
+const UA = navigator.userAgent, IPHONE = /iPhone|iPad|iPod/.test(UA) || (/Mac/.test(UA) && navigator.maxTouchPoints > 1), ANDROID = /Android/.test(UA);
+const link = (name, data) => { const a = document.createElement('a'); a.href = URL.createObjectURL(data); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
+async function share(list) {            // iPhone: the normal share sheet, which has "Save Image"
+  const f = list.map(x => new File([x.photo], x.file, {type: 'image/jpeg'})); if (!navigator.canShare?.({files: f})) return null;
+  try { await navigator.share({files: f}); return true; } catch (e) { $('saved').textContent = e.name === 'AbortError' ? 'Not saved.' : 'Could not save: ' + e.message; return false; }
+}
+$('one').onclick = async () => { const x = items[at], ok = IPHONE ? await share([x]) : null; if (ok === null) link(x.file, x.photo); if (ok !== false) $('saved').textContent = ok ? 'Done.' : 'Saved in Downloads: ' + x.file; };
+const CRC = Uint32Array.from({length: 256}, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n; });
+async function pack(list) {          // a plain zip, photos stored exactly as they are
+  const parts = [], dir = [], enc = new TextEncoder(); let pos = 0, used = new Set();
+  for (const x of list) {
+    const a = new Uint8Array(await x.photo.arrayBuffer()); let c = -1; for (let i = 0; i < a.length; i++) c = CRC[(c ^ a[i]) & 255] ^ (c >>> 8); c = ~c >>> 0;
+    let nm = x.file; for (let k = 2; used.has(nm); k++) nm = x.file.replace(/(\.\w+)$/, ' (' + k + ')$1'); used.add(nm); const name = enc.encode(nm), h = new DataView(new ArrayBuffer(30)); [[0, 0x04034b50, 4], [4, 20, 2], [6, 0x800, 2], [14, c, 4], [18, a.length, 4], [22, a.length, 4], [26, name.length, 2]].forEach(([o, v, s]) => s === 4 ? h.setUint32(o, v, true) : h.setUint16(o, v, true)); h.setUint16(12, 0x5821, true);
+    const d = new DataView(new ArrayBuffer(46)); [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [8, 0x800, 2], [14, 0x5821, 2], [16, c, 4], [20, a.length, 4], [24, a.length, 4], [28, name.length, 2], [42, pos, 4]].forEach(([o, v, s]) => s === 4 ? d.setUint32(o, v, true) : d.setUint16(o, v, true));
+    parts.push(h.buffer, name, x.photo); dir.push(d.buffer, name); pos += 30 + name.length + a.length;
+  }
+  const len = dir.reduce((n, b) => n + b.byteLength, 0), e = new DataView(new ArrayBuffer(22)); e.setUint32(0, 0x06054b50, true); e.setUint16(8, list.length, true); e.setUint16(10, list.length, true); e.setUint32(12, len, true); e.setUint32(16, pos, true); return new Blob([...parts, ...dir, e.buffer], {type: 'application/zip'});
+}
+let turn = 0;
+$('all').onclick = async () => {
+  const good = items.filter(q => q.photo), n = good.length;
+  if (IPHONE && navigator.canShare) {          // 20 at a time: "Save 20 Images"
+    if (turn >= n) turn = 0; const some = good.slice(turn, turn + 20), ok = await share(some); if (ok) { turn += some.length; $('saved').textContent = turn < n ? turn + ' of ' + n + ' done. Press again for the next ones.' : 'All ' + n + ' done.'; $('all').textContent = turn < n ? 'Save the next ' + Math.min(20, n - turn) : 'Save all'; if (turn >= n) turn = 0; } if (ok !== null) return;
+  }
+  $('all').disabled = true;
+  if (ANDROID) { for (const [i, x] of good.entries()) { link(x.file, x.photo); $('saved').textContent = 'Saving ' + (i + 1) + ' of ' + n + '. If your phone asks, allow several downloads.'; await new Promise(r => setTimeout(r, 700)); } $('saved').textContent = n + ' photos saved in Downloads.'; }
+  else { $('saved').textContent = 'Packing the photos...'; link('PhotoFix photos.zip', await pack(good)); $('saved').textContent = 'Saved in Downloads: PhotoFix photos.zip'; }
+  $('all').disabled = false;
+};
+let sure = 0; $('again').onclick = () => { if (Date.now() - sure > 4000) { sure = Date.now(); $('again').textContent = 'Press again to remove them from this page'; setTimeout(() => $('again').textContent = 'Remove these and start again', 4000); return; } items = []; at = -1; turn = 0; $('all').textContent = 'Save all'; empty(); draw(); $('saved').textContent = ''; $('view').hidden = true; };
+db.then(d => { if (!d) return; const q = d.transaction('p').objectStore('p').getAll(); q.onsuccess = () => { if (!live && !items.length && q.result.length) { items = q.result; at = 0; draw(); } }; });
+if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('keep.js').catch(() => {});
+</script></body></html>

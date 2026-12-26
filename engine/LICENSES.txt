@@ -1,0 +1,5 @@
+PhotoFix for phones uses these open parts:
+Pyodide (MPL 2.0), Python (PSF), NumPy (BSD), OpenCV (Apache 2.0), Pillow (MIT-CMU)
+MediaPipe Face Mesh by Google (Apache 2.0; two loader files adapted to run as modules)
+YuNet face detection (MIT)
+Face matching: dlib's face recognition network (public domain) as packed by face-api (MIT), converted to ONNX
