@@ -1,20 +1,19 @@
 import {loadPyodide} from './pyodide.mjs';
-import {openMesh} from './mesh.mjs';
 // Everything heavy happens here, away from the page: Python, OpenCV and the face points. Photos never leave the phone.
-const base = new URL('./', self.location.href).href; let py, phone, busy;
+const base = new URL('./', self.location.href).href, version = self.location.search; let py, phone, busy;
 const WHEELS = ['numpy.whl', 'opencv_python.whl', 'pillow.whl'], MATCH = 'match.onnx.gz';
 const say = (type, x = {}, move = []) => postMessage({type, ...x}, move);
-async function get(name) { const r = await fetch(base + name); if (!r.ok) throw Error('Could not load ' + name + ' (' + r.status + ')'); return new Uint8Array(await r.arrayBuffer()); }
+async function get(name) { const r = await fetch(base + name + (name.endsWith('.py') ? version : '')); if (!r.ok) throw Error('Could not load ' + name + ' (' + r.status + ')'); return new Uint8Array(await r.arrayBuffer()); }
 async function start() {
   let n = 0; const step = () => say('loading', {part: ++n / 9});
-  const mesh = await openMesh(base); step();
+  const {openMesh} = await import(base + 'mesh.mjs' + version), mesh = await openMesh(base); step();
   py = await loadPyodide({indexURL: base, stdout() {}, stderr() {}}); step();
   const site = py.runPython('import site; site.getsitepackages()[0]');
   for (const w of WHEELS) { py.unpackArchive((await get(w)).buffer, 'wheel', {extractDir: site}); step(); }
   py.FS.mkdirTree('/app/models');
   for (const [from, to] of [['photofix.py', 'photofix.py'], ['phone.py', 'phone.py'], ['match.py', 'match.py'], [MATCH, 'match.onnx.gz'], ['middle.bin', 'middle.bin'], ['srgb.icc', 'srgb.icc'], ['yunet.onnx', 'models/face_detection_yunet_2023mar.onnx']]) py.FS.writeFile('/app/' + to, await get(from));
   step();
-  self.ask = a => { const b = a.getBuffer('u8clamped'); try { const [h, w] = b.shape, p = mesh(b.data, w, h); return p && py.toPy(p); } finally { b.release(); } };
+  self.ask = a => { const b = a.getBuffer('u8clamped'); try { const [h, w] = b.shape, p = mesh(b.data, w, h); return p ? py.toPy(p) : /* becomes None; null would not */ undefined; } finally { b.release(); } };
   phone = py.runPython(`
 import sys; sys.path.insert(0, '/app')
 import js, phone

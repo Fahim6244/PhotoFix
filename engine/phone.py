@@ -52,7 +52,7 @@ class Mesh:
     def __init__(self, ask): self.ask = ask
     def process(self, rgb):
         got = self.ask(cv2.cvtColor(rgb, cv2.COLOR_RGB2RGBA)); last["p"] = None
-        if got is None: return types.SimpleNamespace(multi_face_landmarks=None)
+        if got is None or type(got).__name__ in ("JsNull", "JsUndefined") or np.size(got) != 478 * 3: return types.SimpleNamespace(multi_face_landmarks=None)
         p = np.asarray(got, np.float32).reshape(-1, 3); last["p"] = p[:, :2] * rgb.shape[1::-1]
         return types.SimpleNamespace(multi_face_landmarks=[types.SimpleNamespace(landmark=[types.SimpleNamespace(x=float(x), y=float(y), z=float(z)) for x, y, z in p])])
 
@@ -72,7 +72,12 @@ def prepare(ask):
     pf.Ahead, pf.workers = OneByOne, lambda *a: 1; pf.SAME_PERSON_AT, pf.SAME_IN_DOUBLES = .55, .42            # the phone's smaller matching model has its own scale
     small = pf.thumb; pf.thumb = lambda work, name, kind, pixels, side=720: small(work, name, kind, pixels, 1600 if side == 720 else side)      # large enough for the full screen
     link = lambda a, b, **k: os.symlink(a, b); pf.shutil = types.SimpleNamespace(copy2=link, disk_usage=lambda p: types.SimpleNamespace(free=10**12)); pf.place = lambda a, b: (b.parent.mkdir(parents=True, exist_ok=True), b.is_symlink() and b.unlink(), link(a, b))
-    return pf, pf.Engine(identify=lambda bgr, row: m(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), last["p"]))
+    engine = pf.Engine(identify=lambda bgr, row: m(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), last["p"])); measure = engine._measure
+    def careful(img, row):          # one difficult face is left as it is; it never stops the other photos
+        try: return measure(img, row)
+        except MemoryError: raise
+        except Exception as e: print("face skipped:", type(e).__name__, e); return None
+    engine._measure = careful; return pf, engine
 
 def correct(pf, engine, source, out, options, tell, show):
     """Corrects one set of photos. show(info, before, after, photo) gets each one as soon as it is ready."""

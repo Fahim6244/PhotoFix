@@ -14,9 +14,9 @@ button,.pick{font:inherit;font-weight:650;min-height:52px;padding:12px 20px;bord
 button.plain{background:none;color:var(--link);border:1.5px solid var(--line)}button:disabled{opacity:.45}:focus-visible,.pick:focus-within{outline:3px solid var(--link);outline-offset:3px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style></head><body>
-<style>header{background:var(--main);color:#fff}header div{max-width:760px;margin:auto;padding:26px max(16px,env(safe-area-inset-right)) 22px max(16px,env(safe-area-inset-left))}header p{margin:8px 0 18px;color:#ffe3ea}.pick input{position:absolute;opacity:0;width:1px;height:1px}</style>
-<header><div><h1>PhotoFix</h1><p>Choose your photos and get them back corrected. They stay on your device and are not uploaded.</p>
-<label class="pick" id="pickbox"><span id="picktext">Choose photos</span><input type="file" id="pick" accept="image/jpeg,image/png" multiple></label></div></header>
+<style>header{background:var(--main);color:#fff}header div{max-width:760px;margin:auto;padding:26px max(16px,env(safe-area-inset-right)) 22px max(16px,env(safe-area-inset-left))}h1 small{font-size:15px;font-weight:500;letter-spacing:0;color:#ffd9e2;white-space:nowrap}#news{margin:0 0 14px}header p{margin:8px 0 18px;color:#ffe3ea}.pick input{position:absolute;opacity:0;width:1px;height:1px}</style>
+<header><div><h1>PhotoFix <small id="ver"></small></h1><p>Choose your photos and get them back corrected. They stay on your device and are not uploaded.</p>
+<button id="news" hidden>A new version is ready. Tap to update</button><label class="pick" id="pickbox"><span id="picktext">Choose photos</span><input type="file" id="pick" accept="image/jpeg,image/png" multiple></label></div></header>
 <main>
 <style>#box{border:1.5px solid var(--line);border-radius:14px;padding:4px 16px;margin:0 0 16px}summary{min-height:48px;display:flex;align-items:center;font-weight:650;cursor:pointer}summary::after{content:"Change";margin-inline-start:auto;color:var(--link);font-weight:500}details[open] summary::after{content:"Close"}
 #box label{display:flex;gap:12px;align-items:center;min-height:46px;border-top:1px solid var(--line)}#box input{width:22px;height:22px;flex:none;accent-color:var(--main)}#box .seg{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-top:1px solid var(--line);padding:10px 0 12px}.seg span{flex:1 0 100%}#box .seg label{border:0;min-height:0;flex:1}#box .seg input{position:absolute;opacity:0;width:1px;height:1px}.seg b{flex:1;text-align:center;font-weight:600;padding:10px 6px;border:1.5px solid var(--line);border-radius:10px;cursor:pointer}.seg input:checked+b{background:var(--main);border-color:var(--main);color:#fff}.seg input:focus-visible+b{outline:3px solid var(--link);outline-offset:2px}#note{color:var(--soft);font-size:15px}#bad{border-radius:12px;background:light-dark(#fde8ea,#4a1a25);padding:12px 14px;overflow-wrap:anywhere}</style>
@@ -38,7 +38,7 @@ button.plain{background:none;color:var(--link);border:1.5px solid var(--line)}bu
 <div id="top"><button id="shut">Close</button><span id="where"></span><button id="ffav" aria-label="Favorite"></button></div>
 <div id="low"><p id="fname"></p><p id="fdid"></p><div class="acts"><button id="flip"></button><button id="fown"></button><button id="fsave">Save</button></div></div></dialog>
 <script type="module">
-const $ = i => document.getElementById(i), OPTS = [['open_eyes', 'Open closed and half-closed eyes'], ['eyes_forward', 'Turn eyes to the camera'], ['smiles', 'Smiles and open mouths'], ['chin', 'Double chin'], ['skin', 'Skin, teeth and glasses'], ['light', 'Light'], ['color', 'Natural colors'], ['straighten', 'Straighten tilted photos'], ['one_of_similar', 'Save only the best of double photos'], ['keep_good', 'Leave photos that are already good']];
+const VERSION = '1.3', $ = i => document.getElementById(i), OPTS = [['open_eyes', 'Open closed and half-closed eyes'], ['eyes_forward', 'Turn eyes to the camera'], ['smiles', 'Smiles and open mouths'], ['chin', 'Double chin'], ['skin', 'Skin, teeth and glasses'], ['light', 'Light'], ['color', 'Natural colors'], ['straighten', 'Straighten tilted photos'], ['one_of_similar', 'Save only the best of double photos'], ['keep_good', 'Leave photos that are already good']];
 for (const [k, t] of OPTS) { const l = document.createElement('label'), c = document.createElement('input'); c.type = 'checkbox'; c.id = 'o-' + k; c.checked = true; l.append(c, t); $('opts').append(l); }
 let files = [], items = [], worker, live = false, lock, done = 0, total = 0, t0 = 0, follow = true, cur = null, only = 'all', sets = [], part = 0;
 // finished photos are kept in this browser, so a closed page does not lose them
@@ -59,7 +59,7 @@ function cut(list) { const out = []; while (list.length > 30) { let best = 24, g
 const words = s => s < 60 ? 'less than a minute' : s < 3600 ? 'about ' + Math.round(s / 60) + (Math.round(s / 60) === 1 ? ' minute' : ' minutes') : 'about ' + Math.floor(s / 3600) + ' h ' + Math.round(s % 3600 / 60) + ' min';
 function progress(inside) { const x = Math.min((done + inside) / Math.max(total, 1), 1), s = (performance.now() - t0) / 1000; $('num').textContent = Math.floor(x * 100) + '%'; $('fill').style.width = x * 100 + '%'; $('fill').parentNode.setAttribute('aria-valuenow', Math.floor(x * 100)); $('left').textContent = (done + inside >= 1.5 ? (w => w[0].toUpperCase() + w.slice(1))(words(s / x - s)) + ' left. ' : 'Working out the time. ') + 'Keep this page open and the screen on.'; }
 function boot() {
-  worker = new Worker('engine/worker.mjs', {type: 'module'}); worker.onerror = e => ended('PhotoFix could not start here. ' + (e.message || '')); worker.onmessage = e => got(e.data); worker.postMessage({type: 'start'});
+  worker = new Worker('engine/worker.mjs?v=' + VERSION, {type: 'module'}); worker.onerror = e => ended('PhotoFix could not start here. ' + (e.message || '')); worker.onmessage = e => got(e.data); worker.postMessage({type: 'start'});
 }
 function next() { const set = sets[part]; set.forEach(f => origs.set(part + '|' + f.name, f)); worker.postMessage({type: 'work', files: set, options: {...Object.fromEntries(OPTS.map(([k]) => [k, $('o-' + k).checked])), strength: document.querySelector('[name=how]:checked').value}}); }
 function got(m) {
@@ -182,5 +182,12 @@ $('all').onclick = async () => {
 };
 let sure = 0; $('again').onclick = () => { if (Date.now() - sure > 4000) { sure = Date.now(); $('again').textContent = 'Press again to remove them from this page'; setTimeout(() => $('again').textContent = 'Remove these and start again', 4000); return; } items = []; cur = null; only = 'all'; turn = 0; origs.clear(); empty(); draw(); $('saved').textContent = ''; $('view').hidden = true; };
 db.then(d => { if (!d) return; const o = d.transaction('p').objectStore('p'), a = o.getAll(), k = o.getAllKeys(); k.onsuccess = () => { if (!live && !items.length && a.result.length) { items = a.result.map((x, i) => ({...x, id: k.result[i]})); cur = items[0]; draw(); } }; });
+// shows the version, and fetches a newer page as soon as there is one
+$('ver').textContent = 'version ' + VERSION; $('news').onclick = () => location.replace('./?v=' + $('news').dataset.v);
+async function check() {
+  try { const {version} = await (await fetch('version.json?t=' + Date.now(), {cache: 'no-store'})).json(); if (!version || version === VERSION) return; $('news').dataset.v = version;
+    if (!live && !files.length && !full.open && new URLSearchParams(location.search).get('v') !== version) location.replace('./?v=' + version); else $('news').hidden = live; } catch {}
+}
+check(); document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
 if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('keep.js').catch(() => {});
 </script></body></html>
